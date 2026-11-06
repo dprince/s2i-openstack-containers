@@ -58,6 +58,7 @@ _setup_fixture() {
     "${TEST_DIR}/projected"
 
   printf 'projected-service-account-token\n' > "${TEST_DIR}/token"
+  printf 'test-acp-secret\n' > "${TEST_DIR}/agent-secret"
   printf '%s\n' \
     'version: "1.0.0"' \
     'title: Test' \
@@ -81,6 +82,7 @@ EOF
   cat > "${TEST_DIR}/bin/goose" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$@" > "${TEST_GOOSE_RECORD}"
+printf '%s' "${GOOSE_SERVER__SECRET_KEY:-}" > "${TEST_SECRET_RECORD}"
 EOF
   chmod +x "${TEST_DIR}/bin/sleep" "${TEST_DIR}/bin/goose"
 }
@@ -98,6 +100,7 @@ assistant_env() {
     'MCP_SERVER_OpenStack=https://mcp.example.test/openstack/?quote="yes"&path=\server' \
     "TEST_SLEEP_RECORD=${TEST_DIR}/sleep.record" \
     "TEST_GOOSE_RECORD=${TEST_DIR}/goose.record" \
+    "TEST_SECRET_RECORD=${TEST_DIR}/secret.record" \
     "$@"
 }
 
@@ -173,11 +176,52 @@ test_passes_explicit_arguments_to_goose() {
     "HOME=${TEST_DIR}/home" \
     "OPENSTACK_GOOSE_BINARY=${TEST_DIR}/bin/goose" \
     "TEST_GOOSE_RECORD=${TEST_DIR}/goose.record" \
+    "TEST_SECRET_RECORD=${TEST_DIR}/secret.record" \
     "${ENTRYPOINT}" session --name test-session
 
   assert "entrypoint passes all explicit arguments to Goose" \
     test "$(paste -sd ' ' "${TEST_DIR}/goose.record")" = \
       "session --name test-session"
+}
+
+test_web_mode_starts_private_acp_with_cli_extensions() {
+  assistant_env "${ENTRYPOINT}" keepalive
+  cp "${TEST_DIR}/managed/config.yaml" "${TEST_DIR}/cli-config.yaml"
+
+  assistant_env \
+    'ASSISTANT_WEB_ENABLED=true' \
+    "ASSISTANT_AGENT_SECRET_FILE=${TEST_DIR}/agent-secret" \
+    "${ENTRYPOINT}" keepalive
+
+  assert "web mode starts Goose ACP on loopback" \
+    test "$(paste -sd ' ' "${TEST_DIR}/goose.record")" = "serve --host 127.0.0.1 --port 3284"
+  assert "web mode uses the mounted ACP secret" \
+    test "$(cat "${TEST_DIR}/secret.record")" = "test-acp-secret"
+  assert "web and CLI generate identical extension configuration" \
+    cmp -s "${TEST_DIR}/cli-config.yaml" "${TEST_DIR}/managed/config.yaml"
+  assert "Developer stays enabled in both modes" \
+    test "$(jq -r '.extensions.developer.enabled' "${TEST_DIR}/managed/config.yaml")" = "true"
+}
+
+test_web_mode_requires_acp_secret() {
+  local output="${TEST_DIR}/output"
+  if assistant_env 'ASSISTANT_WEB_ENABLED=true' \
+    "ASSISTANT_AGENT_SECRET_FILE=${TEST_DIR}/missing-secret" \
+    "${ENTRYPOINT}" keepalive > "${output}" 2>&1; then
+    echo "    web mode unexpectedly accepted a missing ACP secret"
+    return 1
+  fi
+  assert "missing ACP secret has a clear error" \
+    grep -q "web mode requires a non-empty ACP secret file" "${output}"
+  : > "${TEST_DIR}/empty-secret"
+  if assistant_env 'ASSISTANT_WEB_ENABLED=true' \
+    "ASSISTANT_AGENT_SECRET_FILE=${TEST_DIR}/empty-secret" \
+    "${ENTRYPOINT}" keepalive > "${output}" 2>&1; then
+    echo "    web mode unexpectedly accepted an empty ACP secret"
+    return 1
+  fi
+  assert "empty ACP secret has a clear error" \
+    grep -q "web mode requires a non-empty ACP secret file" "${output}"
 }
 
 test_declares_configmap_overlay_after_managed_layer() {
@@ -283,6 +327,8 @@ echo "OpenStack Goose entrypoint tests"
 run_test test_configures_assistant_and_keeps_alive
 run_test test_archives_persisted_user_config_on_each_start
 run_test test_passes_explicit_arguments_to_goose
+run_test test_web_mode_starts_private_acp_with_cli_extensions
+run_test test_web_mode_requires_acp_secret
 run_test test_declares_configmap_overlay_after_managed_layer
 run_test test_rejects_incomplete_lightspeed_configuration
 run_test test_rejects_unsafe_mcp_url

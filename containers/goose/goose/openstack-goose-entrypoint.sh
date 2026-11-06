@@ -371,13 +371,24 @@ configure_assistant() {
 archive_user_config
 configure_assistant
 
+start_web_agent() {
+  secret_file="${ASSISTANT_AGENT_SECRET_FILE:-/etc/assistant-private/agent/secret}"
+  [ -s "${secret_file}" ] || fatal "web mode requires a non-empty ACP secret file"
+  GOOSE_SERVER__SECRET_KEY="$(cat "${secret_file}")"
+  [ -n "${GOOSE_SERVER__SECRET_KEY}" ] || fatal "web mode requires a non-empty ACP secret file"
+  export GOOSE_SERVER__SECRET_KEY
+  exec "${GOOSE_BINARY}" serve --host 127.0.0.1 --port 3284
+}
+
 case "${1:-}" in
   keepalive)
     shift
     [ "$#" -eq 0 ] || fatal "keepalive does not accept arguments"
+    [ "${ASSISTANT_WEB_ENABLED:-false}" = "true" ] && start_web_agent
     exec sleep infinity
     ;;
   "")
+    [ "${ASSISTANT_WEB_ENABLED:-false}" = "true" ] && start_web_agent
     exec sleep infinity
     ;;
   *)

@@ -23,9 +23,12 @@ of the original CentOS Dockerfile:
 
 ## OpenStackAssistant runtime contract
 
-The image defaults to a long-running `keepalive` process because the operator
-does not override the image command. Users start interactive or non-interactive
-Goose commands with `oc exec`.
+The image defaults to a long-running `keepalive` process for CLI-only pods.
+When `ASSISTANT_WEB_ENABLED=true`, the entrypoint reads the mounted ACP secret
+from `ASSISTANT_AGENT_SECRET_FILE` and starts `goose serve` on loopback port 3284
+instead. It fails startup if that secret is absent or empty. The generated
+Goose extensions and optional ConfigMap overlay are the same in both modes;
+users can still run interactive or non-interactive Goose commands with `oc exec`.
 
 The operator-to-image interface is:
 
@@ -39,6 +42,7 @@ The operator-to-image interface is:
 | `spec.storage.mountPath` | Writable volume mount plus `HOME` | Stores Goose sessions, generated providers, installed recipes and skills, archived interactive configs, and other runtime state. The generated managed configuration lives separately under `/tmp`; an active user `config.yaml` is archived at every image startup so declarative settings remain authoritative. The default is an `emptyDir` at `/home/goose`; `spec.storage.pvcName` selects an existing PVC to persist the remaining state across pod replacement. |
 | `spec.extraConfig` | Read-only ConfigMap mounts at the requested paths | Supplies image-specific recipes, skills, hints, or configuration overlays. The conventional Goose paths are listed below. |
 | `spec.env` | Additional container environment variables | Passes image-specific settings through unchanged. A value with the same name as an operator-generated variable overrides the generated value. |
+| `spec.web.enabled` | `ASSISTANT_WEB_ENABLED=true` and a read-only ACP secret mount | Starts the authenticated, private ACP server using the same generated extensions as CLI mode. |
 
 The operator also injects `CONFIG_HASH` so ConfigMap content changes alter the
 pod specification and cause a replacement. The entrypoint does not otherwise
